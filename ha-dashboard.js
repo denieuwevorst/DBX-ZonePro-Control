@@ -25,6 +25,15 @@ function zoneCards(zone, cfg) {
     },
     {
       type: 'tile',
+      entity: `number.zonepro_zone${zone.id}_curve_volume`,
+      name: 'Gekromd x⁴',
+      icon: 'mdi:chart-bell-curve-cumulative',
+      color: 'amber',
+      features_position: 'inline',
+      features: [{ type: 'numeric-input', style: 'slider' }],
+    },
+    {
+      type: 'tile',
       entity: `switch.zonepro_zone${zone.id}_mute`,
       name: 'Dempen',
       icon: 'mdi:volume-mute',
@@ -100,6 +109,27 @@ function buildDashboard(cfg) {
       path: 'zones',
       icon: 'mdi:speaker-multiple',
       cards: zones.map((z) => zoneCards(z, cfg)),
+    },
+    {
+      title: 'Curve range',
+      path: 'curve-range',
+      icon: 'mdi:tune-vertical',
+      cards: [
+        {
+          type: 'tile',
+          entity: 'number.zonepro_curve_min',
+          name: 'Minimum gekromde volume',
+          icon: 'mdi:arrow-collapse-down',
+          features: [{ type: 'numeric-input', style: 'slider' }],
+        },
+        {
+          type: 'tile',
+          entity: 'number.zonepro_curve_max',
+          name: 'Maximum gekromde volume',
+          icon: 'mdi:arrow-collapse-up',
+          features: [{ type: 'numeric-input', style: 'slider' }],
+        },
+      ],
     },
   ];
 

@@ -8,6 +8,7 @@
 // one can be used interchangeably and they always stay in sync.
 
 const mqtt = require('mqtt');
+const VolumeMapping = require('./public/volume-mapping');
 
 let client = null;
 let cfg = null;
@@ -70,6 +71,23 @@ function publishDiscoveryForZone(zone) {
     mode: 'slider',
   }));
 
+  publish(`${discoveryPrefix}/number/zonepro_zone${zone.id}_curve_volume/config`, JSON.stringify({
+    name: 'Curved volume (x⁴)',
+    unique_id: `zonepro_zone${zone.id}_curve_volume`,
+    object_id: `zonepro_zone${zone.id}_curve_volume`,
+    device,
+    availability: avail,
+    availability_mode: 'all',
+    command_topic: topic(zone.id, 'curve-volume', 'set'),
+    state_topic: topic(zone.id, 'curve-volume', 'state'),
+    min: 0,
+    max: 100,
+    step: 1,
+    unit_of_measurement: '%',
+    mode: 'slider',
+    icon: 'mdi:chart-bell-curve-cumulative',
+  }));
+
   publish(`${discoveryPrefix}/switch/zonepro_zone${zone.id}_mute/config`, JSON.stringify({
     name: 'Mute',
     unique_id: `zonepro_zone${zone.id}_mute`,
@@ -124,8 +142,57 @@ function publishBridgeBinarySensor() {
   }));
 }
 
+function bridgeDevice() {
+  return {
+    identifiers: ['zonepro_bridge'],
+    name: 'ZonePRO Control',
+    manufacturer: 'dbx',
+    model: 'ZonePRO',
+  };
+}
+
+function polynomialRangeTopic(feature) {
+  return `${baseTopic}/bridge/${feature}`;
+}
+
+function publishPolynomialRangeDiscovery() {
+  const range = handlers.getPolynomialRange();
+  const common = {
+    device: bridgeDevice(),
+    availability: [{ topic: `${baseTopic}/bridge/status` }],
+    unit_of_measurement: 'dB',
+    mode: 'box',
+    step: cfg.protocol.volumeStepDb,
+  };
+
+  publish(`${discoveryPrefix}/number/zonepro_curve_min/config`, JSON.stringify({
+    ...common,
+    min: cfg.protocol.volumeMinDb,
+    max: range.maxDb - cfg.protocol.volumeStepDb,
+    name: 'Curved volume minimum',
+    unique_id: 'zonepro_curve_min',
+    object_id: 'zonepro_curve_min',
+    command_topic: `${polynomialRangeTopic('curve-min')}/set`,
+    state_topic: polynomialRangeTopic('curve-min'),
+    icon: 'mdi:arrow-collapse-down',
+  }));
+
+  publish(`${discoveryPrefix}/number/zonepro_curve_max/config`, JSON.stringify({
+    ...common,
+    min: range.minDb + cfg.protocol.volumeStepDb,
+    max: cfg.protocol.volumeMaxDb,
+    name: 'Curved volume maximum',
+    unique_id: 'zonepro_curve_max',
+    object_id: 'zonepro_curve_max',
+    command_topic: `${polynomialRangeTopic('curve-max')}/set`,
+    state_topic: polynomialRangeTopic('curve-max'),
+    icon: 'mdi:arrow-collapse-up',
+  }));
+}
+
 function publishAllDiscovery() {
   publishBridgeBinarySensor();
+  publishPolynomialRangeDiscovery();
   for (const zone of configuredZones()) publishDiscoveryForZone(zone);
 }
 
@@ -137,6 +204,9 @@ function publishZoneState(zoneId) {
   if (!zs) return;
 
   publish(topic(zoneId, 'volume', 'state'), String(zs.volumeDb));
+  const range = handlers.getPolynomialRange();
+  const curvePosition = VolumeMapping.positionForDb(zs.volumeDb, range.minDb, range.maxDb);
+  publish(topic(zoneId, 'curve-volume', 'state'), String(Math.round(curvePosition * 100)));
   publish(topic(zoneId, 'mute', 'state'), zs.muted ? 'ON' : 'OFF');
 
   const inputs = zoneInputs(zone);
@@ -144,8 +214,15 @@ function publishZoneState(zoneId) {
   if (match) publish(topic(zoneId, 'input', 'state'), match.name);
 }
 
+function publishPolynomialRangeState() {
+  const range = handlers.getPolynomialRange();
+  publish(polynomialRangeTopic('curve-min'), String(range.minDb));
+  publish(polynomialRangeTopic('curve-max'), String(range.maxDb));
+}
+
 function publishAllZoneStates() {
   for (const zone of configuredZones()) publishZoneState(zone.id);
+  publishPolynomialRangeState();
 }
 
 function publishLink(connected) {
@@ -156,17 +233,34 @@ function handleCommand(t, payloadBuf) {
   const parts = t.split('/'); // [baseTopic, "zoneN", feature, "set"]
   if (parts.length !== 4 || parts[0] !== baseTopic || parts[3] !== 'set') return;
 
+  const payload = payloadBuf.toString();
+  if (parts[1] === 'bridge' && (parts[2] === 'curve-min' || parts[2] === 'curve-max')) {
+    const value = Number(payload);
+    const range = handlers.getPolynomialRange();
+    const minDb = parts[2] === 'curve-min' ? value : range.minDb;
+    const maxDb = parts[2] === 'curve-max' ? value : range.maxDb;
+    if (!Number.isFinite(value) || !handlers.setPolynomialRange(minDb, maxDb)) return;
+
+    publishPolynomialRangeDiscovery();
+    publishPolynomialRangeState();
+    for (const zone of configuredZones()) publishZoneState(zone.id);
+    handlers.onRangeChanged();
+    return;
+  }
+
   const zoneId = parts[1].replace(/^zone/, '');
   const feature = parts[2];
   const zone = handlers.zoneById(zoneId);
   if (!zone) return;
 
-  const payload = payloadBuf.toString();
   let ok = false;
 
   if (feature === 'volume') {
     const db = parseFloat(payload);
     if (!Number.isNaN(db)) ok = handlers.setVolume(zoneId, db);
+  } else if (feature === 'curve-volume') {
+    const position = Number(payload);
+    if (Number.isFinite(position)) ok = handlers.setPolynomialVolume(zoneId, position);
   } else if (feature === 'mute') {
     ok = handlers.setMute(zoneId, payload === 'ON');
   } else if (feature === 'input') {
