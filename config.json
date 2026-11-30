@@ -25,6 +25,12 @@
     "_comment_range": "Fader range is -90dB (value 1) to +20dB (value 221) in 0.5dB steps. The slider UI works entirely in dB; the server converts to the raw ZonePRO value."
   },
 
+  "polynomialVolume": {
+    "minDb": -60,
+    "maxDb": 0,
+    "_comment": "Home Assistant x^4 curved sliders use this shared dB range. The minimum and maximum can be changed from the Curve range view."
+  },
+
   "inputs": [
     { "value": 0, "name": "None" },
     { "value": 1, "name": "Lobby Mic" },

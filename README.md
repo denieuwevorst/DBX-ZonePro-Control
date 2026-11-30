@@ -174,11 +174,16 @@ This runs **alongside** the web UI, not instead of it — the exact same
 shared by both, so a change from Home Assistant, from `/`, from `/zoneN`,
 or from a `MultiSVSet` you send some other way, all stay in sync.
 
-For every zone with an `object` configured, three entities get created
+For every zone with an `object` configured, four entities get created
 automatically in Home Assistant via MQTT discovery:
 
 - **Volume** — a `number` entity (slider), in dB, matching the min/max/step
   from `config.json`.
+- **Curved volume (x⁴)** — a separate 0–100% slider using the inexpensive
+  fourth-power amplitude curve from the Dr. Lex reference. The mapped dB
+  value is constrained to the shared curved range and rounded to the ZonePRO
+  step. It controls the same zone volume as the existing slider, so both
+  entities stay synchronized.
 - **Mute** — a `switch`.
 - **Source** — a `select`, with that zone's `inputs[]` names as the
   dropdown options (skipped if the zone has no inputs configured).
@@ -191,6 +196,13 @@ Plus one extra entity, not tied to a specific zone:
   zone's entities go "unavailable" in HA when this is off, or when the
   server process itself isn't reachable (via MQTT's birth/last-will
   message), so you don't get stale readings.
+
+The **ZonePRO Control** bridge device also has **Curved volume minimum** and
+**Curved volume maximum** entities. These dB controls set one range shared by
+all curved sliders. They are constrained to the protocol's -90 to +20 dB
+limits, retain its 0.5 dB grid, require minimum < maximum, and are saved to
+`config.json`. The default range is -60 to 0 dB, a practical 60 dB range for
+the `x⁴` approximation.
 
 ### Setup
 
@@ -231,9 +243,11 @@ Once the MQTT entities exist in Home Assistant, **`http://<host>:3001/ha-dashboa
 generates the full Lovelace YAML for a nice dashboard from your current
 `config.json` — no hand-written YAML needed:
 
-- A **"Zones"** view: one volume slider + mute toggle + source dropdown
-  tile-group per zone (the entity IDs are derived automatically from each
-  zone's id, e.g. `number.zonepro_zone1_volume`).
+- A **"Zones"** view: direct-dB and curved `x⁴` volume sliders plus a mute
+  toggle and source dropdown per zone (the entity IDs are derived
+  automatically from each zone's id, e.g. `number.zonepro_zone1_volume`).
+- A **"Curve range"** view: the persisted curved minimum and maximum dB
+  controls shared by all zones.
 - A **"Bronnen"** view: a grid of one-tap buttons per input, per zone that
   has inputs configured — for a fast "just tap the source" panel instead of
   a dropdown.

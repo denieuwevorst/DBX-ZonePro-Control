@@ -8,6 +8,7 @@ const express = require('express');
 const WebSocket = require('ws');
 const mqttBridge = require('./mqtt-bridge');
 const { buildDashboard } = require('./ha-dashboard');
+const VolumeMapping = require('./public/volume-mapping');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const STATE_PATH = path.join(__dirname, 'state.json');
@@ -199,13 +200,26 @@ function dbToRaw(db) {
   return Math.round((clamped + 90) * 2) + 1; // see README: 0.5dB steps, -90dB=1 .. +20dB=221
 }
 
+function polynomialRange() {
+  const configured = config.polynomialVolume || {};
+  const minDb = configured.minDb ?? Math.max(config.protocol.volumeMinDb, -60);
+  const maxDb = configured.maxDb ?? Math.min(config.protocol.volumeMaxDb, 0);
+  return VolumeMapping.validateRange(
+    minDb,
+    maxDb,
+    config.protocol.volumeMinDb,
+    config.protocol.volumeMaxDb,
+    config.protocol.volumeStepDb
+  );
+}
+
 function zoneById(id) {
   return config.zones.find((z) => String(z.id) === String(id));
 }
 
 function setVolume(zoneId, db) {
   const zone = zoneById(zoneId);
-  if (!zone || !zone.object) return false;
+  if (!zone || !zone.object || !Number.isFinite(db)) return false;
   const raw = dbToRaw(db);
   const packet = buildMultiSVSet({
     destObject: hex(zone.object),
@@ -219,6 +233,51 @@ function setVolume(zoneId, db) {
     persistState();
   }
   return ok;
+}
+
+function setPolynomialVolume(zoneId, positionPercent) {
+  if (!Number.isFinite(positionPercent)) return false;
+  const range = polynomialRange();
+  const db = VolumeMapping.dbForPosition(
+    positionPercent / 100,
+    range.minDb,
+    range.maxDb,
+    config.protocol.volumeStepDb
+  );
+  return setVolume(zoneId, db);
+}
+
+function persistPolynomialRange(minDb, maxDb) {
+  let validRange;
+  try {
+    validRange = VolumeMapping.validateRange(
+      minDb,
+      maxDb,
+      config.protocol.volumeMinDb,
+      config.protocol.volumeMaxDb,
+      config.protocol.volumeStepDb
+    );
+  } catch {
+    return false;
+  }
+
+  const next = {
+    ...config,
+    polynomialVolume: {
+      ...(config.polynomialVolume || {}),
+      ...validRange,
+    },
+  };
+  try {
+    fs.copyFileSync(CONFIG_PATH, path.join(BACKUPS_DIR, backupFilename()));
+    fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`);
+    config = next;
+    pruneBackups();
+    return true;
+  } catch (err) {
+    console.error('[config] failed to save polynomial volume range:', err.message);
+    return false;
+  }
 }
 
 function setMute(zoneId, muted) {
@@ -326,6 +385,19 @@ function validateConfigShape(parsed) {
   }
   if (parsed.mqtt && parsed.mqtt.enabled && !parsed.mqtt.host) {
     return '"mqtt.enabled" is true but "mqtt.host" is empty.';
+  }
+  if (parsed.polynomialVolume) {
+    try {
+      VolumeMapping.validateRange(
+        parsed.polynomialVolume.minDb,
+        parsed.polynomialVolume.maxDb,
+        parsed.protocol.volumeMinDb,
+        parsed.protocol.volumeMaxDb,
+        parsed.protocol.volumeStepDb
+      );
+    } catch (err) {
+      return err.message;
+    }
   }
   return null;
 }
@@ -471,10 +543,17 @@ connectZonePro();
 
 mqttBridge.init(config, {
   setVolume,
+  setPolynomialVolume,
+  setPolynomialRange: persistPolynomialRange,
   setMute,
   setInput,
   zoneById,
   getState: () => state,
+  getPolynomialRange: polynomialRange,
   isZoneProConnected: () => connected,
   onChanged: notifyChanged,
+  onRangeChanged: () => {
+    broadcast({ type: 'config', config: publicConfig() });
+    broadcast({ type: 'state', state, connected });
+  },
 });
